@@ -15,6 +15,88 @@ const io = new Server(server, { cors: { origin: "*" } });
 
 app.use(cors());
 app.use(express.json({ limit: "5mb" }));
+
+// ── License guard ──────────────────────────────────────────────────────
+const license = require("./license");
+
+function licenseBlockedPage(status) {
+  return `<!doctype html>
+<html><head><meta charset="utf-8" /><title>License Required</title>
+<style>
+  body{background:#0f172a;color:#e2e8f0;font-family:system-ui,Segoe UI,Arial,sans-serif;
+       display:flex;align-items:center;justify-content:center;height:100vh;margin:0}
+  .card{background:#1e293b;padding:32px 40px;border-radius:14px;max-width:460px;
+        box-shadow:0 10px 40px rgba(0,0,0,.4)}
+  h1{font-size:20px;margin:0 0 12px}
+  code{background:#0f172a;padding:6px 10px;border-radius:6px;display:inline-block;
+       margin:8px 0;font-size:15px;letter-spacing:1px;color:#38bdf8}
+  input{width:100%;padding:10px;border-radius:8px;border:1px solid #334155;
+        background:#0f172a;color:#e2e8f0;margin-top:10px;box-sizing:border-box}
+  button{margin-top:12px;padding:10px 16px;border:0;border-radius:8px;background:#2563eb;
+         color:#fff;cursor:pointer;font-weight:600}
+  button:hover{background:#1d4ed8}
+  p{line-height:1.5;color:#94a3b8;font-size:14px}
+  #msg{margin-top:10px;font-size:13px}
+</style></head>
+<body>
+  <div class="card">
+    <h1>🔒 Trial period has ended</h1>
+    <p>This is a trial copy of Cricket OBS Studio. The 3-day free trial for this
+    computer has expired. Please send the Machine ID below to the developer to
+    receive your permanent license key.</p>
+    <code>${status.machineId}</code>
+    <p>Already have a license key? Paste it below:</p>
+    <input id="key" placeholder="Paste license key here" />
+    <button onclick="activate()">Activate</button>
+    <div id="msg"></div>
+  </div>
+  <script>
+    async function activate() {
+      const key = document.getElementById('key').value.trim();
+      const msg = document.getElementById('msg');
+      msg.textContent = 'Checking...';
+      const res = await fetch('/api/license/activate', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ key })
+      });
+      const data = await res.json();
+      if (data.ok) {
+        msg.style.color = '#4ade80';
+        msg.textContent = 'Activated! Reloading...';
+        setTimeout(() => location.reload(), 800);
+      } else {
+        msg.style.color = '#f87171';
+        msg.textContent = data.error || 'Activation failed.';
+      }
+    }
+  </script>
+</body></html>`;
+}
+
+app.get("/license", (req, res) => {
+  const status = license.getStatus();
+  res.send(licenseBlockedPage(status));
+});
+
+app.get("/api/license/status", (req, res) => {
+  res.json(license.getStatus());
+});
+
+app.post("/api/license/activate", (req, res) => {
+  const { key } = req.body || {};
+  res.json(license.activate(key));
+});
+
+app.use((req, res, next) => {
+  if (req.path.startsWith("/license") || req.path.startsWith("/api/license")) {
+    return next();
+  }
+  const status = license.getStatus();
+  if (status.licensed || status.trial) return next();
+  res.status(403).send(licenseBlockedPage(status));
+});
+// ───────────────────────────────────────────────────────────────────────
+
 app.use(express.static(path.join(__dirname, "public")));
 
 const ZONE_ANGLES = [
@@ -1118,6 +1200,13 @@ app.post("/api/score", (req, res) => {
 });
 
 io.on("connection", (socket) => {
+  const licStatus = license.getStatus();
+  if (!licStatus.licensed && !licStatus.trial) {
+    socket.emit("license_blocked", licStatus);
+    socket.disconnect(true);
+    return;
+  }
+
   socket.emit("state_update", state);
 
   socket.on("update_flags", (flags) => {
@@ -1261,6 +1350,16 @@ server.listen(PORT, "0.0.0.0", () => {
   console.log(
     `📱 PHONE ADMIN URL  : http://${LOCAL_IP}:${PORT}/admin  <-- Phone me ye kholein\n`,
   );
+
+  const licStatus = license.getStatus();
+  console.log(`🔑 Machine ID       : ${licStatus.machineId}`);
+  if (licStatus.licensed) {
+    console.log(`✅ License          : ACTIVATED (permanent)\n`);
+  } else if (licStatus.trial) {
+    console.log(`⏳ License          : TRIAL — ${licStatus.daysLeft} day(s) left\n`);
+  } else {
+    console.log(`❌ License          : TRIAL EXPIRED — visit ${BASE_URL}/license to activate\n`);
+  }
 });
 
 
